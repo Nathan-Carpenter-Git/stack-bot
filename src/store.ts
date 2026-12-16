@@ -7,6 +7,8 @@ export type Choice = 'in' | 'tentative' | 'out';
 export interface Stack {
   id: string;
   channelId: string;
+  /** The server the stack is in. Null only for stacks saved before servers were recorded, until `setGuild` fills it in. */
+  guildId: string | null;
   messageId: string | null;
   hostId: string;
   game: string;
@@ -22,11 +24,12 @@ export interface Stack {
   out: string[];
 }
 
-export type NewStack = Pick<Stack, 'id' | 'channelId' | 'hostId' | 'game' | 'size' | 'time'>;
+export type NewStack = Pick<Stack, 'id' | 'channelId' | 'hostId' | 'game' | 'size' | 'time'> & { guildId: string };
 
 interface StackRow {
   id: string;
   channel_id: string;
+  guild_id: string | null;
   message_id: string | null;
   host_id: string;
   game: string;
@@ -62,6 +65,7 @@ export class StackStore {
         seq        INTEGER PRIMARY KEY AUTOINCREMENT,
         id         TEXT NOT NULL UNIQUE,
         channel_id TEXT NOT NULL,
+        guild_id   TEXT,
         message_id TEXT,
         host_id    TEXT NOT NULL,
         game       TEXT NOT NULL,
@@ -83,6 +87,16 @@ export class StackStore {
     `);
     this.#allowTentative();
     this.#allowEnded();
+    this.#recordGuild();
+  }
+
+  /** Databases from before the per-server limit have no guild column. Their stacks get one from `setGuild`. */
+  #recordGuild(): void {
+    const columns = this.#db.prepare('PRAGMA table_info(stacks)').all();
+    if (!columns.some((column) => column.name === 'guild_id')) {
+      this.#db.exec('ALTER TABLE stacks ADD COLUMN guild_id TEXT');
+    }
+    this.#db.exec('CREATE INDEX IF NOT EXISTS stacks_by_guild ON stacks (guild_id)');
   }
 
   /** Databases from before stacks could be restarted have no place to record who ended one. */
@@ -108,8 +122,8 @@ export class StackStore {
 
   create(stack: NewStack): void {
     this.#db
-      .prepare('INSERT INTO stacks (id, channel_id, host_id, game, size, time) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(stack.id, stack.channelId, stack.hostId, stack.game, stack.size, stack.time);
+      .prepare('INSERT INTO stacks (id, channel_id, guild_id, host_id, game, size, time) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(stack.id, stack.channelId, stack.guildId, stack.hostId, stack.game, stack.size, stack.time);
   }
 
   /** An active stack. */
@@ -137,6 +151,7 @@ export class StackStore {
     return {
       id: row.id,
       channelId: row.channel_id,
+      guildId: row.guild_id,
       messageId: row.message_id,
       hostId: row.host_id,
       game: row.game,
@@ -160,6 +175,34 @@ export class StackStore {
       .prepare('SELECT DISTINCT channel_id FROM stacks WHERE ended_by IS NULL')
       .all()
       .map((row) => row.channel_id as string);
+  }
+
+  /** How many stacks are active in a server. */
+  activeCountInGuild(guildId: string): number {
+    const row = this.#db
+      .prepare('SELECT COUNT(*) AS count FROM stacks WHERE guild_id = ? AND ended_by IS NULL')
+      .get(guildId);
+    return row?.count as number;
+  }
+
+  /** Every server that has a stack, ended ones included. */
+  guildIds(): string[] {
+    return this.#db
+      .prepare('SELECT DISTINCT guild_id FROM stacks WHERE guild_id IS NOT NULL')
+      .all()
+      .map((row) => row.guild_id as string);
+  }
+
+  /** Channels with stacks saved before servers were recorded. */
+  channelIdsWithoutGuild(): string[] {
+    return this.#db
+      .prepare('SELECT DISTINCT channel_id FROM stacks WHERE guild_id IS NULL')
+      .all()
+      .map((row) => row.channel_id as string);
+  }
+
+  setGuild(channelId: string, guildId: string): void {
+    this.#db.prepare('UPDATE stacks SET guild_id = ? WHERE channel_id = ?').run(guildId, channelId);
   }
 
   setMessageId(id: string, messageId: string): void {
@@ -233,8 +276,8 @@ export class StackStore {
     try {
       this.#db
         .prepare(
-          `INSERT INTO stacks (id, channel_id, message_id, host_id, game, size, time)
-           SELECT ?, channel_id, message_id, host_id, game, size, time FROM stacks WHERE id = ?`,
+          `INSERT INTO stacks (id, channel_id, guild_id, message_id, host_id, game, size, time)
+           SELECT ?, channel_id, guild_id, message_id, host_id, game, size, time FROM stacks WHERE id = ?`,
         )
         .run(newId, endedId);
       this.#db
@@ -259,6 +302,11 @@ export class StackStore {
   /** Deletes every stack in a channel, ended ones included. */
   deleteChannel(channelId: string): void {
     this.#db.prepare('DELETE FROM stacks WHERE channel_id = ?').run(channelId);
+  }
+
+  /** Deletes every stack in a server, ended ones included. Their roles are left for `leftoverRoleIds`. */
+  deleteGuild(guildId: string): void {
+    this.#db.prepare('DELETE FROM stacks WHERE guild_id = ?').run(guildId);
   }
 
   close(): void {

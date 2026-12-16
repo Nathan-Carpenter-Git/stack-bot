@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
 import { PermissionFlagsBits, PermissionsBitField, type Interaction } from 'discord.js';
-import { StackBoard, type Messenger } from '../src/board.ts';
+import { MAX_ACTIVE_STACKS_PER_SERVER, StackBoard, type Messenger } from '../src/board.ts';
 import { handleInteraction } from '../src/interactions.ts';
 import { customId } from '../src/panel.ts';
 import { StackStore } from '../src/store.ts';
@@ -23,10 +23,11 @@ beforeEach(async (t) => {
     giveRole: () => Promise.resolve(true),
     takeRole: () => Promise.resolve(true),
     deleteRole: () => Promise.resolve(),
+    guildOf: () => Promise.resolve('g'),
   };
   store = new StackStore(':memory:');
   board = new StackBoard(store, messenger);
-  await board.create({ id: 's1', channelId: 'c', hostId: 'host', game: 'Dota', size: 2, time: null }, () =>
+  await board.create({ id: 's1', channelId: 'c', guildId: 'g', hostId: 'host', game: 'Dota', size: 2, time: null }, () =>
     Promise.resolve('m1'),
   );
   await board.end('s1', 'owner');
@@ -73,5 +74,58 @@ test('a stack restarts without a role if the bot may not create one', async () =
 
 test('a stack stays ended if the bot cannot post in the channel', async () => {
   assert.match((await pressRestart('host', []))[0] ?? '', /Send Messages/);
+  assert.ok(store.getEnded('s1'));
+});
+
+/** Fills the server with active stacks, so no more may start. */
+async function fillServer(): Promise<void> {
+  for (let i = 0; i < MAX_ACTIVE_STACKS_PER_SERVER; i++) {
+    await board.create({ id: `full${i}`, channelId: 'c', guildId: 'g', hostId: 'host', game: 'Dota', size: 2, time: null }, () =>
+      Promise.resolve(`m${i}`),
+    );
+  }
+}
+
+/** Runs /stack and resolves to the private messages the user saw. */
+async function runStack(id: string): Promise<string[]> {
+  const told: string[] = [];
+  const interaction = {
+    id,
+    commandName: 'stack',
+    channelId: 'c',
+    guildId: 'g',
+    user: { id: 'host' },
+    channel: { isThread: () => false },
+    appPermissions: new PermissionsBitField(CAN_POST),
+    options: {
+      getString: (name: string) => (name === 'game' ? 'Dota' : null),
+      getInteger: () => 5,
+    },
+    isChatInputCommand: () => true,
+    inGuild: () => true,
+    reply: (options: { content?: string; flags?: unknown; withResponse?: boolean }) => {
+      if (options.withResponse) return Promise.resolve({ resource: { message: { id: `panel-${id}` } } });
+      told.push(options.content ?? '');
+      return Promise.resolve();
+    },
+  };
+  await handleInteraction(interaction as unknown as Interaction, store, board);
+  return told;
+}
+
+test('/stack starts a stack in the server', async () => {
+  assert.deepEqual(await runStack('new'), []);
+  assert.equal(store.get('new')?.guildId, 'g');
+});
+
+test('/stack is refused privately once the server has the most active stacks', async () => {
+  await fillServer();
+  assert.match((await runStack('new'))[0] ?? '', /already has 10 active stacks/);
+  assert.equal(store.get('new'), undefined);
+});
+
+test('a stack cannot be restarted while its server is full', async () => {
+  await fillServer();
+  assert.match((await pressRestart('host', CAN_POST))[0] ?? '', /already has 10 active stacks/);
   assert.ok(store.getEnded('s1'));
 });

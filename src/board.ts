@@ -17,10 +17,25 @@ export interface Messenger {
   takeRole(roleId: string, userId: string): Promise<boolean>;
   /** Succeeds if the role is already gone. */
   deleteRole(roleId: string): Promise<void>;
+  /** The id of the server that owns the channel. */
+  guildOf(channelId: string): Promise<string>;
 }
 
 /** Thrown by a Messenger when the channel has been deleted. */
 export class ChannelGoneError extends Error {}
+
+/**
+ * Each active stack keeps a panel moving in its channel, which costs Discord requests.
+ * The limit stops one server from using up the bot's rate limit and slowing it down everywhere else.
+ */
+export const MAX_ACTIVE_STACKS_PER_SERVER = 10;
+
+/** Thrown when starting or restarting a stack would go over `MAX_ACTIVE_STACKS_PER_SERVER`. */
+export class StackLimitError extends Error {
+  constructor() {
+    super(`A server can have at most ${MAX_ACTIVE_STACKS_PER_SERVER} active stacks`);
+  }
+}
 
 export interface BoardTiming {
   /** Wait for chat to pause this long before moving panels down. */
@@ -49,8 +64,13 @@ export class StackBoard {
     this.#timing = timing;
   }
 
-  /** `post` publishes the first panel and resolves to its message id. The host starts as In. */
+  /**
+   * `post` publishes the first panel and resolves to its message id. The host starts as In.
+   * Throws `StackLimitError`, before calling `post`, if the server already has the most active stacks it may.
+   */
   async create(stack: NewStack, post: (panel: Panel) => Promise<string>): Promise<void> {
+    // No await between the check and the insert, so two commands at once cannot both pass it.
+    this.#checkLimit(stack.guildId);
     this.#store.create(stack);
     this.#store.respond(stack.id, stack.hostId, 'in');
     await this.#enqueueForChannel(stack.channelId, async () => {
@@ -111,8 +131,11 @@ export class StackBoard {
   /**
    * Brings back an ended stack under a new id, with everyone where they were, at the bottom of the channel.
    * Resolves to false if it was already restarted.
+   * Throws `StackLimitError` if the server already has the most active stacks it may.
    */
   async restart(endedId: string, newId: string): Promise<boolean> {
+    const guildId = this.#store.getEnded(endedId)?.guildId;
+    if (guildId) this.#checkLimit(guildId);
     if (!this.#store.restart(endedId, newId)) return false;
     const { channelId } = this.#store.get(newId)!;
     await this.#enqueueForChannel(channelId, async () => {
@@ -129,6 +152,15 @@ export class StackBoard {
   /** Forgets the stacks of a channel that no longer exists. */
   async channelDeleted(channelId: string): Promise<void> {
     this.#store.deleteChannel(channelId);
+    await this.#deleteLeftoverRoles();
+  }
+
+  /**
+   * Forgets every stack in a server the bot was removed from.
+   * Their roles are forgotten too: the bot can no longer delete them, and the server may be gone.
+   */
+  async guildRemoved(guildId: string): Promise<void> {
+    this.#store.deleteGuild(guildId);
     await this.#deleteLeftoverRoles();
   }
 
@@ -151,8 +183,18 @@ export class StackBoard {
     this.#pendingMoves.set(channelId, { timer, deadline });
   }
 
-  /** After a restart, finish whatever was interrupted and catch up on channels where people talked. */
-  async resume(): Promise<void> {
+  /**
+   * After a restart, finish whatever was interrupted and catch up on channels where people talked.
+   * `guildIds` are the servers the bot is in now. Stacks in any other server are forgotten,
+   * because the bot may have been removed while it was offline.
+   */
+  async resume(guildIds: ReadonlySet<string>): Promise<void> {
+    await this.#recordGuilds();
+    for (const guildId of this.#store.guildIds()) {
+      if (guildIds.has(guildId)) continue;
+      console.log(`Forgetting the stacks of server ${guildId}, which the bot is no longer in`);
+      this.#store.deleteGuild(guildId);
+    }
     await this.#deleteLeftoverRoles();
     for (const stackId of this.#store.stackIdsWithRole()) {
       await this.#syncRole(stackId).catch((error: unknown) => {
@@ -177,6 +219,22 @@ export class StackBoard {
         console.error(`Could not resume stacks in channel ${channelId}:`, error);
       }
     }
+  }
+
+  /** Stacks saved before servers were recorded learn their server from their channel. */
+  async #recordGuilds(): Promise<void> {
+    for (const channelId of this.#store.channelIdsWithoutGuild()) {
+      try {
+        this.#store.setGuild(channelId, await this.#messenger.guildOf(channelId));
+      } catch (error) {
+        if (error instanceof ChannelGoneError) this.#store.deleteChannel(channelId);
+        else console.error(`Could not find the server of channel ${channelId}:`, error);
+      }
+    }
+  }
+
+  #checkLimit(guildId: string): void {
+    if (this.#store.activeCountInGuild(guildId) >= MAX_ACTIVE_STACKS_PER_SERVER) throw new StackLimitError();
   }
 
   /** Cancels scheduled moves and waits for writes in progress. */

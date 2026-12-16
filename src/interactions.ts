@@ -10,7 +10,7 @@ import {
   type ModalSubmitInteraction,
   type PermissionsBitField,
 } from 'discord.js';
-import type { StackBoard } from './board.ts';
+import { MAX_ACTIVE_STACKS_PER_SERVER, StackLimitError, type StackBoard } from './board.ts';
 import { MAX_TIME_LENGTH, parseCustomId, renderTimeForm, TIME_INPUT_ID } from './panel.ts';
 import type { Stack, StackStore } from './store.ts';
 
@@ -48,7 +48,11 @@ export async function handleInteraction(
   }
 }
 
+const LIMIT_MESSAGE = `This server already has ${MAX_ACTIVE_STACKS_PER_SERVER} active stacks. End one of them first.`;
+
 async function startStack(interaction: ChatInputCommandInteraction, board: StackBoard): Promise<void> {
+  // The command is registered for servers only, so this is just for the type.
+  if (!interaction.inGuild()) return;
   if (await refuseWithoutPermissions(interaction)) return;
 
   const game = interaction.options.getString('game', true).trim();
@@ -57,10 +61,20 @@ async function startStack(interaction: ChatInputCommandInteraction, board: Stack
     return;
   }
 
+  try {
+    await startInBoard(interaction, game, board);
+  } catch (error) {
+    if (!(error instanceof StackLimitError)) throw error;
+    await replyPrivately(interaction, LIMIT_MESSAGE);
+  }
+}
+
+async function startInBoard(interaction: ChatInputCommandInteraction<'cached' | 'raw'>, game: string, board: StackBoard): Promise<void> {
   await board.create(
     {
       id: interaction.id,
       channelId: interaction.channelId,
+      guildId: interaction.guildId,
       hostId: interaction.user.id,
       game,
       size: interaction.options.getInteger('players', true),
@@ -136,7 +150,13 @@ async function restartStack(
   const stackId = interaction.id;
   console.log(`Stack ${endedId}: ${interaction.user.id} restarted it as ${stackId}`);
   await interaction.deferUpdate();
-  if (!(await board.restart(endedId, stackId))) return;
+  try {
+    if (!(await board.restart(endedId, stackId))) return;
+  } catch (error) {
+    if (!(error instanceof StackLimitError)) throw error;
+    await interaction.followUp({ content: LIMIT_MESSAGE, flags: MessageFlags.Ephemeral });
+    return;
+  }
 
   // The old role was deleted when the stack ended.
   if (interaction.appPermissions.has(PermissionFlagsBits.ManageRoles)) {

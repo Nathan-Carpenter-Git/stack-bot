@@ -5,10 +5,10 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { customId, parseCustomId, renderOpen } from '../src/panel.ts';
-import { StackStore, type Stack } from '../src/store.ts';
+import { StackStore, type NewStack, type Stack } from '../src/store.ts';
 
-const base: Stack = {
-  id: '1', channelId: 'c', messageId: null, hostId: 'h', game: 'Dota', size: 2, time: null, roleId: null, in: [], tentative: [], out: [],
+const base: Stack & NewStack = {
+  id: '1', channelId: 'c', guildId: 'g', messageId: null, hostId: 'h', game: 'Dota', size: 2, time: null, roleId: null, in: [], tentative: [], out: [],
 };
 const fieldNames = (stack: Stack) => renderOpen(stack).embeds[0]?.fields?.map((f) => f.name);
 
@@ -71,6 +71,7 @@ test('a database from before Tentative keeps its responses and accepts it', (t) 
     store.respond('1', 'd', 'tentative');
     const stack = store.get('1');
     assert.deepEqual([stack?.in, stack?.tentative, stack?.out], [['a', 'h'], ['d'], ['b']]);
+    assert.equal(stack?.guildId, null);
     store.close();
   }
 
@@ -79,6 +80,8 @@ test('a database from before Tentative keeps its responses and accepts it', (t) 
   assert.equal(store.get('1'), undefined);
   assert.equal(store.restart('1', '2'), true);
   assert.deepEqual(store.get('2')?.in, ['a', 'h']);
+  store.setGuild('c', 'g');
+  assert.equal(store.get('2')?.guildId, 'g');
   store.close();
 });
 

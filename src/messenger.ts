@@ -89,6 +89,12 @@ export function createMessenger(client: Client): Messenger {
       return guild !== undefined && changeMember(() => guild.members.removeRole({ user: userId, role: roleId }));
     },
 
+    guildOf: (channelId) =>
+      withChannel(channelId, (channel) => {
+        if (channel.isDMBased()) throw new Error(`Channel ${channelId} is not in a server`);
+        return Promise.resolve(channel.guildId);
+      }),
+
     deleteRole: async (roleId) => {
       try {
         await guildWithRole(roleId)?.roles.delete(roleId, 'Stack ended');

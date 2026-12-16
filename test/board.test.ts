@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { ChannelGoneError, StackBoard, type Messenger } from '../src/board.ts';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { ChannelGoneError, MAX_ACTIVE_STACKS_PER_SERVER, StackBoard, StackLimitError, type Messenger } from '../src/board.ts';
 import type { Panel } from '../src/panel.ts';
 import { StackStore } from '../src/store.ts';
 
@@ -65,6 +69,9 @@ class FakeChannel implements Messenger {
     this.roles.delete(roleId);
     return Promise.resolve();
   }
+  guildOf(): Promise<string> {
+    return this.gone ? Promise.reject(new ChannelGoneError()) : Promise.resolve('g');
+  }
   get onlyRole() {
     assert.equal(this.roles.size, 1);
     return [...this.roles.values()][0]!;
@@ -75,6 +82,8 @@ class FakeChannel implements Messenger {
 }
 
 const timing = { quietMs: 20, maxWaitMs: 60 };
+/** The servers the bot is in. */
+const GUILDS: ReadonlySet<string> = new Set(['g']);
 const settle = () => sleep(60);
 let store: StackStore;
 let channel: FakeChannel;
@@ -86,8 +95,11 @@ beforeEach(() => {
   board = new StackBoard(store, channel, timing);
 });
 
-const start = (id = 's1', game = 'Valorant') =>
-  board.create({ id, channelId: 'c', hostId: 'host', game, size: 2, time: null }, (panel) => channel.post(panel));
+const start = (id = 's1', game = 'Valorant', guildId = 'g') =>
+  board.create({ id, channelId: 'c', guildId, hostId: 'host', game, size: 2, time: null }, (panel) => channel.post(panel));
+const fillServer = async (from = 0) => {
+  for (let i = from; i < MAX_ACTIVE_STACKS_PER_SERVER; i++) await start(`s${i}`);
+};
 const field = (panel: Panel | null | undefined, name: string) =>
   panel?.embeds[0]?.fields?.find((f) => f.name.startsWith(name))?.value;
 
@@ -206,7 +218,7 @@ test('a restarted stack gets its own role even if the old one is still waiting t
   assert.notEqual(newRole, oldRole);
   assert.deepEqual([...channel.roles.get(newRole)!.members], ['host', 'amy']);
   channel.failRoleDeletes = false;
-  await board.resume();
+  await board.resume(GUILDS);
   assert.deepEqual([...channel.roles.keys()], [newRole]);
 });
 
@@ -215,7 +227,7 @@ test('an ended stack stays ended when the bot restarts, and can still be restart
   await board.end('s1', 'host');
   channel.chat();
   const rebooted = new StackBoard(store, channel, timing);
-  await rebooted.resume();
+  await rebooted.resume(GUILDS);
   await settle();
   assert.equal(channel.sends, 0);
   assert.equal(await rebooted.restart('s1', 's2'), true);
@@ -232,7 +244,7 @@ test('a panel deleted by a moderator comes back on the next press', async () => 
 test('a failed first post leaves no stack behind', async () => {
   const post = () => Promise.reject(new Error('nope'));
   await assert.rejects(
-    board.create({ id: 's1', channelId: 'c', hostId: 'h', game: 'g', size: 2, time: null }, post),
+    board.create({ id: 's1', channelId: 'c', guildId: 'g', hostId: 'h', game: 'g', size: 2, time: null }, post),
     /nope/,
   );
   assert.equal(store.get('s1'), undefined);
@@ -248,11 +260,11 @@ test('stacks in a deleted channel are forgotten', async () => {
 
 test('resume moves a panel only if people talked while offline', async () => {
   await start();
-  await board.resume();
+  await board.resume(GUILDS);
   await settle();
   assert.equal(channel.sends, 0);
   channel.chat();
-  await board.resume();
+  await board.resume(GUILDS);
   await settle();
   assert.equal(channel.sends, 1);
 });
@@ -297,7 +309,7 @@ test('a role that could not be deleted is deleted after a restart', async (t) =>
   await board.end('s1', 'host');
   assert.equal(channel.roles.size, 1);
   channel.failRoleDeletes = false;
-  await new StackBoard(store, channel, timing).resume();
+  await new StackBoard(store, channel, timing).resume(GUILDS);
   assert.equal(channel.roles.size, 0);
 });
 
@@ -330,7 +342,7 @@ test('a response saved just before a shutdown shows after the restart, not when 
   await board.respond('s1', 'amy', 'in');
   await board.respond('s1', 'bob', 'in');
   store.respond('s1', 'amy', 'out');
-  await new StackBoard(store, channel, timing).resume();
+  await new StackBoard(store, channel, timing).resume(GUILDS);
   assert.equal(field(channel.panels[0], 'In'), '<@host>\n<@bob>');
   assert.equal(field(channel.panels[0], 'Out'), '<@amy>');
 });
@@ -342,4 +354,70 @@ test('a panel that failed to update is replaced shortly after', async () => {
   await settle();
   assert.equal(channel.panels.length, 1);
   assert.equal(field(channel.panels[0], 'In'), '<@host>\n<@amy>');
+});
+
+test('a server can have only so many active stacks, and ending one frees a place', async () => {
+  await fillServer();
+  const sends = channel.messages.length;
+  await assert.rejects(start('extra'), StackLimitError);
+  assert.equal(store.get('extra'), undefined);
+  assert.equal(channel.messages.length, sends);
+
+  await start('elsewhere', 'Valorant', 'other server');
+  assert.ok(store.get('elsewhere'));
+
+  await board.end('s0', 'host');
+  await start('extra');
+  assert.ok(store.get('extra'));
+});
+
+test('a stack cannot be restarted while its server is full', async () => {
+  await start('old');
+  await board.end('old', 'host');
+  await fillServer();
+  await assert.rejects(board.restart('old', 'new'), StackLimitError);
+  assert.ok(store.getEnded('old'));
+  assert.equal(store.get('new'), undefined);
+});
+
+test('a server that removes the bot is forgotten, with its roles', async () => {
+  await start('s1');
+  await board.createRole('s1');
+  await start('s2');
+  await board.end('s2', 'host');
+  await start('elsewhere', 'Valorant', 'other server');
+
+  await board.guildRemoved('g');
+  assert.equal(store.get('s1'), undefined);
+  assert.equal(store.getEnded('s2'), undefined);
+  assert.deepEqual(store.leftoverRoleIds(), []);
+  assert.ok(store.get('elsewhere'));
+});
+
+test('stacks in a server that removed the bot while it was offline are forgotten on restart', async () => {
+  await start('s1');
+  await start('gone', 'Valorant', 'left server');
+  await board.end('gone', 'host');
+  await board.resume(GUILDS);
+  assert.ok(store.get('s1'));
+  assert.equal(store.getEnded('gone'), undefined);
+});
+
+test('stacks saved before servers were recorded learn their server, and count toward its limit', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'stack-bot-'));
+  t.after(() => rmSync(folder, { recursive: true }));
+  const path = join(folder, 'stacks.db');
+  new StackStore(path).close();
+  const old = new DatabaseSync(path);
+  old.exec("INSERT INTO stacks (id, channel_id, host_id, game, size) VALUES ('legacy', 'c', 'host', 'Dota', 2)");
+  old.close();
+
+  store = new StackStore(path);
+  t.after(() => store.close());
+  board = new StackBoard(store, channel, timing);
+  assert.equal(store.get('legacy')?.guildId, null);
+  await board.resume(GUILDS);
+  assert.equal(store.get('legacy')?.guildId, 'g');
+  await fillServer(1);
+  await assert.rejects(start('extra'), StackLimitError);
 });

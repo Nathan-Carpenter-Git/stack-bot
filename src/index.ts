@@ -21,7 +21,7 @@ client.once(Events.ClientReady, (ready) => {
   ready.application.commands.set([stackCommand]).catch((error: unknown) => {
     console.error('Could not register /stack:', error);
   });
-  void board.resume();
+  void board.resume(new Set(ready.guilds.cache.keys()));
 });
 
 client.on(Events.MessageCreate, (message) => {
@@ -32,6 +32,12 @@ function forgetChannel({ id }: { id: string }): void {
   board.channelDeleted(id).catch((error: unknown) => console.error(`Could not clean up channel ${id}:`, error));
 }
 client.on(Events.ChannelDelete, forgetChannel);
+
+// Fires only when the bot is removed or the server is deleted. A server outage is GuildUnavailable instead.
+client.on(Events.GuildDelete, ({ id }) => {
+  console.log(`Removed from server ${id}`);
+  board.guildRemoved(id).catch((error: unknown) => console.error(`Could not clean up server ${id}:`, error));
+});
 client.on(Events.ThreadDelete, forgetChannel);
 
 let stopping = false;
