@@ -3,6 +3,12 @@
 <p align="center">A Discord bot that gets a group together for a game.</p>
 
 <p align="center">
+  <a href="https://discord.com/oauth2/authorize?client_id=1582494582581493812"><b>Add to Discord</b></a>
+  &nbsp;·&nbsp;
+  <a href="PRIVACY.md">Privacy</a>
+</p>
+
+<p align="center">
   <img src="https://img.shields.io/badge/node-%E2%89%A522.13-339933?logo=node.js&logoColor=white" alt="Node 22.13 or newer">
   <img src="https://img.shields.io/badge/TypeScript-strict-3178c6?logo=typescript&logoColor=white" alt="TypeScript">
   <img src="https://img.shields.io/badge/discord.js-v14-5865f2?logo=discord&logoColor=white" alt="discord.js v14">
@@ -56,6 +62,17 @@ The panel always shows who is in, who might be, how many spots are left, and whe
 
 When someone presses a button they are not allowed to use, only they see the reply.
 
+A server can have up to 10 active stacks at once.
+Ending one makes room for the next.
+
+## Add it to your server
+
+[Add Stack? to Discord](https://discord.com/oauth2/authorize?client_id=1582494582581493812), choose a server, and keep the permissions it asks for.
+You need the Manage Server permission in that server.
+Then run `/stack` in any channel the bot can see.
+
+To use your own copy instead, see [Self-hosting](#self-hosting).
+
 ## Self-hosting
 
 Node 22.13 or newer is required, because the bot uses Node's built-in SQLite and TypeScript support.
@@ -90,9 +107,11 @@ Only run one copy of the bot per token, because two copies would both answer eve
 
 ## Privacy
 
-Stack? never reads message text.
-It asks Discord only to be told *that* a message was posted, so it knows when to move the panel down.
-The only data it stores is each stack's game, size, time, channel, role and the user IDs of the people who answered.
+Stack? does not use Discord's Message Content intent.
+It uses only the fact that a message was posted, so it knows when to move the panel down.
+It stores each stack's game, size, time, server, channel and role, and the user IDs of the people who answered.
+Removing the bot from a server deletes all of that server's stacks.
+See the [privacy policy](PRIVACY.md) for the details.
 
 ## How it works
 
@@ -116,6 +135,9 @@ A few design choices keep it reliable:
 * **Discord behind a small interface.** `board.ts` talks to Discord only through a `Messenger` interface, so the tests run against a fake with no network.
 * **Self-healing.** If a panel is deleted by hand, the bot posts a fresh one.
   If a role or channel disappears, the bot forgets it and cleans up instead of failing.
+* **Clean removal.** When the bot is removed from a server, it forgets that server's stacks.
+  If that happened while it was offline, it notices on startup by comparing its saved servers with the ones Discord lists.
+* **A limit per server.** Every active stack costs Discord requests as its panel moves, so one server is capped at 10, and a busy server cannot slow the bot down for everyone else.
 * **Graceful shutdown.** On a stop signal the bot stops taking new button presses, then finishes the ones in flight and every queued Discord write before it exits.
 
 ## Development
