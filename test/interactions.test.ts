@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict';
+import { beforeEach, test } from 'node:test';
+import { PermissionFlagsBits, PermissionsBitField, type Interaction } from 'discord.js';
+import { StackBoard, type Messenger } from '../src/board.ts';
+import { handleInteraction } from '../src/interactions.ts';
+import { customId } from '../src/panel.ts';
+import { StackStore } from '../src/store.ts';
+
+const CAN_POST = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks];
+let store: StackStore;
+let board: StackBoard;
+let rolesCreated: number;
+
+beforeEach(async (t) => {
+  if ('mock' in t) t.mock.method(console, 'log', () => {});
+  rolesCreated = 0;
+  const messenger: Messenger = {
+    send: () => Promise.resolve('m2'),
+    edit: () => Promise.resolve(true),
+    delete: () => Promise.resolve(),
+    lastMessageId: () => Promise.resolve(null),
+    createRole: () => Promise.resolve(`role${++rolesCreated}`),
+    giveRole: () => Promise.resolve(true),
+    takeRole: () => Promise.resolve(true),
+    deleteRole: () => Promise.resolve(),
+  };
+  store = new StackStore(':memory:');
+  board = new StackBoard(store, messenger);
+  await board.create({ id: 's1', channelId: 'c', hostId: 'host', game: 'Dota', size: 2, time: null }, () =>
+    Promise.resolve('m1'),
+  );
+  await board.end('s1', 'owner');
+});
+
+/** Presses Restart stack and resolves to the private messages the user saw. */
+async function pressRestart(userId: string, permissions: bigint[]): Promise<string[]> {
+  const told: string[] = [];
+  const tell = ({ content }: { content: string }) => Promise.resolve(void told.push(content));
+  const interaction = {
+    id: 's2',
+    customId: customId('restart', 's1'),
+    user: { id: userId },
+    guild: { ownerId: 'owner' },
+    channel: { isThread: () => false },
+    appPermissions: new PermissionsBitField(permissions),
+    isChatInputCommand: () => false,
+    isButton: () => true,
+    deferUpdate: () => Promise.resolve(),
+    reply: tell,
+    followUp: tell,
+  };
+  await handleInteraction(interaction as unknown as Interaction, store, board);
+  return told;
+}
+
+for (const user of ['host', 'owner']) {
+  test(`the ${user} can restart a stack, which creates a role`, async () => {
+    assert.deepEqual(await pressRestart(user, [...CAN_POST, PermissionFlagsBits.ManageRoles]), []);
+    assert.equal(store.get('s2')?.roleId, 'role1');
+    assert.match((await pressRestart(user, CAN_POST))[0] ?? '', /already been restarted/);
+  });
+}
+
+test('nobody else can restart a stack', async () => {
+  assert.match((await pressRestart('amy', CAN_POST))[0] ?? '', /Only <@host> or the server owner/);
+  assert.ok(store.getEnded('s1'));
+});
+
+test('a stack restarts without a role if the bot may not create one', async () => {
+  assert.match((await pressRestart('host', CAN_POST))[0] ?? '', /Manage Roles/);
+  assert.equal(store.get('s2')?.roleId, null);
+});
+
+test('a stack stays ended if the bot cannot post in the channel', async () => {
+  assert.match((await pressRestart('host', []))[0] ?? '', /Send Messages/);
+  assert.ok(store.getEnded('s1'));
+});
