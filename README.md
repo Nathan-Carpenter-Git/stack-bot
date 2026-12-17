@@ -58,7 +58,8 @@ The panel always shows who is in, who might be, how many spots are left, and whe
 | In, Tentative, Out        | Anyone in the channel                                        |
 | Add, change or clear time | The host, or anyone with the Manage Messages permission      |
 | Create role               | The host                                                     |
-| End or restart the stack  | The host, or the server owner                                |
+| End the stack             | Anyone in the channel                                        |
+| Restart the stack         | The host, or the server owner                                |
 
 When someone presses a button they are not allowed to use, only they see the reply.
 

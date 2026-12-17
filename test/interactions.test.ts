@@ -77,6 +77,27 @@ test('a stack stays ended if the bot cannot post in the channel', async () => {
   assert.ok(store.getEnded('s1'));
 });
 
+test('anyone can end a stack', async () => {
+  await board.create({ id: 's3', channelId: 'c', guildId: 'g', hostId: 'host', game: 'Dota', size: 2, time: null }, () =>
+    Promise.resolve('m3'),
+  );
+  const told: string[] = [];
+  const interaction = {
+    id: 'i1',
+    customId: customId('end', 's3'),
+    user: { id: 'amy' },
+    guild: { ownerId: 'owner' },
+    isChatInputCommand: () => false,
+    isButton: () => true,
+    deferUpdate: () => Promise.resolve(),
+    reply: ({ content }: { content: string }) => Promise.resolve(void told.push(content)),
+  };
+  await handleInteraction(interaction as unknown as Interaction, store, board);
+  assert.deepEqual(told, []);
+  assert.equal(store.get('s3'), undefined);
+  assert.ok(store.getEnded('s3'));
+});
+
 /** Fills the server with active stacks, so no more may start. */
 async function fillServer(): Promise<void> {
   for (let i = 0; i < MAX_ACTIVE_STACKS_PER_SERVER; i++) {

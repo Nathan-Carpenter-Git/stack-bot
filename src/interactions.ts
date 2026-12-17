@@ -114,10 +114,7 @@ async function pressButton(interaction: ButtonInteraction, store: StackStore, bo
   }
 
   if (press.action === 'end') {
-    if (!isHostOrOwner(interaction, stack)) {
-      await replyPrivately(interaction, `Only <@${stack.hostId}> or the server owner can end this stack.`);
-      return;
-    }
+    // Anyone may end a stack: hosts often forget to, and a stale one keeps counting towards the server's limit.
     console.log(`Stack ${stack.id}: ${interaction.user.id} ended it`);
     await interaction.deferUpdate();
     await board.end(stack.id, interaction.user.id);
