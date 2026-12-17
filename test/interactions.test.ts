@@ -98,6 +98,29 @@ test('anyone can end a stack', async () => {
   assert.ok(store.getEnded('s3'));
 });
 
+test('anyone can create the role for a stack', async () => {
+  await board.create({ id: 's3', channelId: 'c', guildId: 'g', hostId: 'host', game: 'Dota', size: 2, time: null }, () =>
+    Promise.resolve('m3'),
+  );
+  const told: string[] = [];
+  const tell = ({ content }: { content: string }) => Promise.resolve(void told.push(content));
+  const interaction = {
+    id: 'i1',
+    customId: customId('role', 's3'),
+    user: { id: 'amy' },
+    guild: { ownerId: 'owner' },
+    appPermissions: new PermissionsBitField([PermissionFlagsBits.ManageRoles]),
+    isChatInputCommand: () => false,
+    isButton: () => true,
+    deferUpdate: () => Promise.resolve(),
+    reply: tell,
+    followUp: tell,
+  };
+  await handleInteraction(interaction as unknown as Interaction, store, board);
+  assert.deepEqual(told, []);
+  assert.equal(store.get('s3')?.roleId, 'role1');
+});
+
 /** Fills the server with active stacks, so no more may start. */
 async function fillServer(): Promise<void> {
   for (let i = 0; i < MAX_ACTIVE_STACKS_PER_SERVER; i++) {

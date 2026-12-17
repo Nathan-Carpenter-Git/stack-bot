@@ -171,14 +171,12 @@ function isHostOrOwner(interaction: ButtonInteraction, stack: Stack): boolean {
 }
 
 async function createRole(interaction: ButtonInteraction, stack: Stack, board: StackBoard): Promise<void> {
-  if (interaction.user.id !== stack.hostId) {
-    await replyPrivately(interaction, `Only <@${stack.hostId}> can create a role for this stack.`);
-    return;
-  }
+  // Anyone may create the role: it only ever reaches the players of this stack.
   if (!interaction.appPermissions.has(PermissionFlagsBits.ManageRoles)) {
     await replyPrivately(interaction, 'I need the Manage Roles permission in this server first.');
     return;
   }
+  console.log(`Stack ${stack.id}: ${interaction.user.id} created its role`);
   await interaction.deferUpdate();
   await setUpRole(interaction, stack.id, board);
 }

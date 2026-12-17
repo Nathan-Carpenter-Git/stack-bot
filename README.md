@@ -32,7 +32,7 @@ The panel always shows who is in, who might be, how many spots are left, and whe
 * **In, Tentative and Out buttons.** Tentative shows interest without holding a spot.
 * **Reserves.** Once the stack is full, anyone else who presses In joins a waiting line and moves up automatically when a player drops out.
 * **A panel that stays in view.** The panel keeps itself at the bottom of the channel as people chat, without pinging anyone.
-* **Temporary roles.** The host can create a role such as `@Valorant 4827` that reaches everyone with a spot.
+* **Temporary roles.** Anyone can create a role such as `@Valorant 4827` that reaches everyone with a spot.
   Players gain and lose it as they join and leave, and it is deleted when the stack ends.
 * **Flexible time.** The time is free text, such as `8pm` or `after dinner`, and can be added, changed or removed from the panel.
 * **Restart.** An ended stack can be restarted with the same players in the same order, and it gets a new role.
@@ -57,7 +57,7 @@ The panel always shows who is in, who might be, how many spots are left, and whe
 | ------------------------- | ------------------------------------------------------------ |
 | In, Tentative, Out        | Anyone in the channel                                        |
 | Add, change or clear time | The host, or anyone with the Manage Messages permission      |
-| Create role               | The host                                                     |
+| Create role               | Anyone in the channel                                        |
 | End the stack             | Anyone in the channel                                        |
 | Restart the stack         | The host, or the server owner                                |
 
